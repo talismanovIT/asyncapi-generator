@@ -1,0 +1,140 @@
+asyncapi: 3.0.0
+
+info:
+  title: Demo Event API
+  version: 1.0.0
+  description: Sample AsyncAPI spec demonstrating both send and receive operations
+
+servers:
+  local:
+    host: localhost:9092
+    protocol: kafka
+    description: Local Kafka broker
+
+channels:
+  userSignedUp:
+    address: user.signed-up
+    description: Channel for new user registration events
+    messages:
+      userSignedUp:
+        $ref: '#/components/messages/UserSignedUp'
+
+  orderCreated:
+    address: order.created
+    description: Channel for new order events
+    messages:
+      orderCreated:
+        $ref: '#/components/messages/OrderCreated'
+
+  emailNotification:
+    address: notification.email
+    description: Channel for outbound email notification commands
+    messages:
+      sendEmail:
+        $ref: '#/components/messages/SendEmailCommand'
+
+operations:
+  onUserSignedUp:
+    action: receive
+    channel:
+      $ref: '#/channels/userSignedUp'
+    summary: Consume user sign-up events
+    description: Listens for UserSignedUp events and processes new registrations
+
+  onOrderCreated:
+    action: receive
+    channel:
+      $ref: '#/channels/orderCreated'
+    summary: Consume order created events
+    description: Listens for OrderCreated events to trigger fulfillment
+
+  sendEmailNotification:
+    action: send
+    channel:
+      $ref: '#/channels/emailNotification'
+    summary: Publish email notification commands
+    description: Sends a command to the email notification service
+
+components:
+  messages:
+    UserSignedUp:
+      title: User Signed Up
+      description: Emitted when a new user completes registration
+      payload:
+        type: object
+        required:
+          - userId
+          - email
+          - createdAt
+        properties:
+          userId:
+            type: string
+            format: uuid
+            description: Unique identifier of the new user
+          email:
+            type: string
+            description: Email address of the new user
+          firstName:
+            type: string
+            description: User's first name
+          lastName:
+            type: string
+            description: User's last name
+          createdAt:
+            type: string
+            format: date-time
+            description: Timestamp when the user was created
+
+    OrderCreated:
+      title: Order Created
+      description: Emitted when a customer places a new order
+      payload:
+        type: object
+        required:
+          - orderId
+          - customerId
+          - totalAmount
+          - createdAt
+        properties:
+          orderId:
+            type: string
+            format: uuid
+            description: Unique identifier of the order
+          customerId:
+            type: string
+            format: uuid
+            description: Identifier of the customer
+          totalAmount:
+            type: number
+            description: Total order amount
+          currency:
+            type: string
+            description: ISO 4217 currency code
+          createdAt:
+            type: string
+            format: date-time
+            description: Order creation timestamp
+
+    SendEmailCommand:
+      title: Send Email Command
+      description: Command to send an email notification
+      payload:
+        type: object
+        required:
+          - to
+          - subject
+          - body
+        properties:
+          to:
+            type: string
+            description: Recipient email address
+          subject:
+            type: string
+            description: Email subject line
+          body:
+            type: string
+            description: Email body content (HTML)
+          correlationId:
+            type: string
+            format: uuid
+            description: Optional correlation ID for tracing

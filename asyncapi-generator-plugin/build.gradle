@@ -1,0 +1,38 @@
+plugins {
+    id 'java-gradle-plugin'
+    id 'com.gradle.plugin-publish' version '1.3.1'
+}
+
+group   = 'io.github.talismanovit'
+version = '1.0.0-beta'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // YAML parsing — zero npm/pip required, pure JVM
+    implementation 'com.fasterxml.jackson.dataformat:jackson-dataformat-yaml:2.17.0'
+    implementation 'com.fasterxml.jackson.core:jackson-databind:2.17.0'
+}
+
+gradlePlugin {
+    website = 'https://github.com/talismanovIT/asyncapi-generator'
+    vcsUrl  = 'https://github.com/talismanovIT/asyncapi-generator'
+
+    plugins {
+        asyncApiGenerator {
+            id                  = 'io.github.talismanovit.asyncapi-generator'
+            implementationClass = 'io.asyncapi.generator.AsyncApiGeneratorPlugin'
+            displayName         = 'AsyncAPI Generator'
+            description         = 'Generates Spring Kafka @KafkaListener consumers and KafkaTemplate producers from AsyncAPI 3.x specifications. Pure JVM — no npm or pip required.'
+            tags.set(['asyncapi', 'kafka', 'spring', 'codegen'])
+        }
+    }
+}

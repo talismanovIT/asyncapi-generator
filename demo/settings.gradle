@@ -1,0 +1,9 @@
+pluginManagement {
+    includeBuild('../asyncapi-generator-plugin')
+    repositories {
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'demo'

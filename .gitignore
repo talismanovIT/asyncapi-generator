@@ -1,0 +1,17 @@
+# Gradle
+.gradle/
+build/
+**/build/
+**/gradle.properties
+
+# GPG key — never commit secrets
+*.gpg
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS
+Thumbs.db
+.DS_Store
