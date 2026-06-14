@@ -4,10 +4,14 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.util.*;
+import java.nio.file.InvalidPathException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 
 /**
- * Main orchestrator. Reads the raw AsyncAPI document (parsed as Map) and writes Java source files.
+ * Main orchestrator: reads a parsed AsyncAPI document and writes Java source files
+ * for models, consumers, producers, topic constants, and optional Kafka configuration.
  */
 public class CodeGenerator {
 
@@ -18,9 +22,15 @@ public class CodeGenerator {
     private final boolean useLombok;
     private final RefResolver refs;
 
-    // Tracks generated file count
     private int fileCount = 0;
 
+    /**
+     * @param doc               the root AsyncAPI document parsed as a plain Map
+     * @param basePackage       Java package prefix for all generated types
+     * @param outputDir         root directory where source files are written
+     * @param generateKafkaConfig whether to emit an {@code AsyncApiKafkaConfig} bean
+     * @param useLombok         whether to annotate models with Lombok annotations
+     */
     public CodeGenerator(Map<String, Object> doc, String basePackage, File outputDir,
                          boolean generateKafkaConfig, boolean useLombok) {
         this.doc = doc;
@@ -31,34 +41,34 @@ public class CodeGenerator {
         this.refs = new RefResolver(doc);
     }
 
-    /** Entry point. Returns number of generated files. */
+    /**
+     * Runs all generation phases.
+     *
+     * @return total number of Java source files written
+     * @throws IOException if a file cannot be written
+     */
     public int generate() throws IOException {
-        // --- 1. Generate model classes from components.messages ---
+        // 1. Model POJOs from components.messages
         Map<String, Object> components = getMap(doc, "components");
         Map<String, Object> messages = components != null ? getMap(components, "messages") : null;
-
         if (messages != null) {
             for (Map.Entry<String, Object> entry : messages.entrySet()) {
-                String msgName = entry.getKey();
-                Map<String, Object> msgDef = RefResolver.asMap(entry.getValue());
-                generateModel(msgName, msgDef);
+                generateModel(entry.getKey(), RefResolver.asMap(entry.getValue()));
             }
         }
 
-        // --- 2. Generate consumers/producers from operations ---
+        // 2. Consumers / producers from operations
         Map<String, Object> operations = getMap(doc, "operations");
         if (operations != null) {
             for (Map.Entry<String, Object> entry : operations.entrySet()) {
-                String opId = entry.getKey();
-                Map<String, Object> opDef = RefResolver.asMap(entry.getValue());
-                generateOperation(opId, opDef);
+                generateOperation(entry.getKey(), RefResolver.asMap(entry.getValue()));
             }
         }
 
-        // --- 3. Generate topic constants ---
+        // 3. Topic string constants
         generateTopics();
 
-        // --- 4. Optional Kafka config ---
+        // 4. Optional Kafka @Configuration bean
         if (generateKafkaConfig) {
             generateKafkaConfig();
         }
@@ -74,23 +84,19 @@ public class CodeGenerator {
         Map<String, Object> payload = getMap(msgDef, "payload");
         if (payload == null) return;
 
-        // Resolve $ref if payload is a ref
         if (payload.containsKey("$ref")) {
             payload = refs.resolve((String) payload.get("$ref"));
         }
 
         String type = (String) payload.getOrDefault("type", "object");
-        if (!"object".equals(type)) return; // only generate classes for object schemas
+        if (!"object".equals(type)) return;
 
         Map<String, Object> properties = getMap(payload, "properties");
-        List<?> required = (List<?>) payload.get("required");
-
         String pkg = basePackage + ".model";
         String className = NameUtils.toClassName(msgName);
         StringBuilder sb = new StringBuilder();
 
         sb.append("package ").append(pkg).append(";\n\n");
-
         if (useLombok) {
             sb.append("import lombok.Data;\n");
             sb.append("import lombok.Builder;\n");
@@ -100,39 +106,34 @@ public class CodeGenerator {
         sb.append("import com.fasterxml.jackson.annotation.JsonProperty;\n");
         sb.append("\n");
 
-        // Javadoc from message title/description
         String title = (String) msgDef.get("title");
-        String desc = (String) msgDef.get("description");
+        String desc  = (String) msgDef.get("description");
         if (title != null || desc != null) {
             sb.append("/**\n");
-            if (title != null) sb.append(" * ").append(title).append("\n");
-            if (desc != null) sb.append(" * <p>").append(desc).append("\n");
-            sb.append(" * <p>Generated by AsyncAPI Generator — do not edit.\n");
+            if (title != null) sb.append(" * ").append(escapeJavadoc(title)).append("\n");
+            if (desc  != null) sb.append(" * <p>").append(escapeJavadoc(desc)).append("\n");
+            sb.append(" * <p>Generated by AsyncAPI Generator &mdash; do not edit.\n");
             sb.append(" */\n");
         } else {
-            sb.append("/** Generated by AsyncAPI Generator — do not edit. */\n");
+            sb.append("/** Generated by AsyncAPI Generator &mdash; do not edit. */\n");
         }
 
         if (useLombok) {
-            sb.append("@Data\n");
-            sb.append("@Builder\n");
-            sb.append("@NoArgsConstructor\n");
-            sb.append("@AllArgsConstructor\n");
+            sb.append("@Data\n@Builder\n@NoArgsConstructor\n@AllArgsConstructor\n");
         }
         sb.append("public class ").append(className).append(" {\n\n");
 
         if (properties != null) {
             for (Map.Entry<String, Object> prop : properties.entrySet()) {
-                String propName = prop.getKey();
+                String propName   = prop.getKey();
                 Map<String, Object> propSchema = RefResolver.asMap(prop.getValue());
-                String javaType = NameUtils.toJavaType(propSchema);
-                String fieldName = NameUtils.safeFieldName(propName);
-                String propDesc = (String) propSchema.get("description");
+                String javaType   = NameUtils.toJavaType(propSchema);
+                String fieldName  = NameUtils.safeFieldName(propName);
+                String propDesc   = (String) propSchema.get("description");
 
                 if (propDesc != null) {
-                    sb.append("    /** ").append(propDesc).append(" */\n");
+                    sb.append("    /** ").append(escapeJavadoc(propDesc)).append(" */\n");
                 }
-                // Only emit @JsonProperty if field name differs from property name
                 if (!fieldName.equals(propName)) {
                     sb.append("    @JsonProperty(\"").append(propName).append("\")\n");
                 }
@@ -140,50 +141,48 @@ public class CodeGenerator {
             }
         }
 
-        if (!useLombok) {
-            // Generate basic getters/setters
-            if (properties != null) {
-                for (Map.Entry<String, Object> prop : properties.entrySet()) {
-                    String propName = prop.getKey();
-                    Map<String, Object> propSchema = RefResolver.asMap(prop.getValue());
-                    String javaType = NameUtils.toJavaType(propSchema);
-                    String fieldName = NameUtils.safeFieldName(propName);
-                    String capName = Character.toUpperCase(fieldName.charAt(0)) + fieldName.substring(1);
+        if (!useLombok && properties != null) {
+            for (Map.Entry<String, Object> prop : properties.entrySet()) {
+                String propName  = prop.getKey();
+                Map<String, Object> propSchema = RefResolver.asMap(prop.getValue());
+                String javaType  = NameUtils.toJavaType(propSchema);
+                String fieldName = NameUtils.safeFieldName(propName);
+                String capName   = Character.toUpperCase(fieldName.charAt(0)) + fieldName.substring(1);
 
-                    sb.append("    public ").append(javaType).append(" get").append(capName).append("() { return ").append(fieldName).append("; }\n");
-                    sb.append("    public void set").append(capName).append("(").append(javaType).append(" ").append(fieldName).append(") { this.").append(fieldName).append(" = ").append(fieldName).append("; }\n\n");
-                }
+                sb.append("    public ").append(javaType).append(" get").append(capName)
+                  .append("() { return ").append(fieldName).append("; }\n");
+                sb.append("    public void set").append(capName).append("(")
+                  .append(javaType).append(" ").append(fieldName)
+                  .append(") { this.").append(fieldName).append(" = ").append(fieldName).append("; }\n\n");
             }
         }
 
         sb.append("}\n");
-
         writeFile(pkg, className + ".java", sb.toString());
     }
 
     // -------------------------------------------------------------------------
-    // Operation generation (consumer / producer)
+    // Operation generation
     // -------------------------------------------------------------------------
 
     private void generateOperation(String opId, Map<String, Object> opDef) throws IOException {
         String action = (String) opDef.get("action");
         if (action == null) return;
 
-        // Resolve channel
         Map<String, Object> channelRef = getMap(opDef, "channel");
         if (channelRef == null) return;
         String channelRefStr = (String) channelRef.get("$ref");
-        Map<String, Object> channel = refs.resolve(channelRefStr);
-        String channelId = RefResolver.nameFromRef(channelRefStr);
-        String topicAddress = (String) channel.get("address");
+        if (channelRefStr == null) return;
 
-        // Collect message class names from channel.messages
-        List<MessageInfo> messageInfos = resolveChannelMessages(channel);
+        Map<String, Object> channel  = refs.resolve(channelRefStr);
+        String channelId             = RefResolver.nameFromRef(channelRefStr);
+        String topicAddress          = (String) channel.get("address");
+        List<MessageInfo> msgInfos   = resolveChannelMessages(channel);
 
         switch (action) {
-            case "receive" -> generateConsumer(opId, channelId, topicAddress, messageInfos);
-            case "send"    -> generateProducer(opId, channelId, topicAddress, messageInfos);
-            default        -> {} // unknown action, skip
+            case "receive" -> generateConsumer(opId, channelId, topicAddress, msgInfos);
+            case "send"    -> generateProducer(opId, channelId, topicAddress, msgInfos);
+            default        -> { /* unsupported action — skip silently */ }
         }
     }
 
@@ -199,9 +198,7 @@ public class CodeGenerator {
             String ref = (String) msgObj.get("$ref");
             if (ref != null) {
                 result.add(new MessageInfo(
-                        NameUtils.toClassName(RefResolver.nameFromRef(ref)),
-                        ref
-                ));
+                        NameUtils.toClassName(RefResolver.nameFromRef(ref)), ref));
             }
         }
         return result;
@@ -209,16 +206,15 @@ public class CodeGenerator {
 
     private void generateConsumer(String opId, String channelId, String topicAddress,
                                    List<MessageInfo> messages) throws IOException {
-        String pkg = basePackage + ".api";
-        String className = NameUtils.toClassName(channelId) + "Consumer";
-        String modelPkg = basePackage + ".model";
+        String pkg        = basePackage + ".api";
+        String className  = NameUtils.toClassName(channelId) + "Consumer";
+        String modelPkg   = basePackage + ".model";
         String topicsClass = basePackage + ".KafkaTopics";
 
         StringBuilder sb = new StringBuilder();
         sb.append("package ").append(pkg).append(";\n\n");
         sb.append("import ").append(modelPkg).append(".*;\n");
         sb.append("import ").append(topicsClass).append(";\n");
-        sb.append("import org.apache.kafka.clients.consumer.ConsumerRecord;\n");
         sb.append("import org.springframework.kafka.annotation.KafkaListener;\n");
         sb.append("import org.springframework.messaging.handler.annotation.Payload;\n");
         sb.append("import org.springframework.stereotype.Component;\n");
@@ -227,26 +223,30 @@ public class CodeGenerator {
         sb.append("\n");
 
         sb.append("/**\n");
-        sb.append(" * Consumer for channel '").append(channelId).append("' → topic '").append(topicAddress).append("'\n");
-        sb.append(" * Operation: ").append(opId).append("\n");
-        sb.append(" * Generated by AsyncAPI Generator — do not edit.\n");
+        sb.append(" * Kafka consumer for channel {@code ").append(channelId)
+          .append("} (topic: {@code ").append(topicAddress).append("}).\n");
+        sb.append(" * Operation: {@code ").append(opId).append("}\n");
+        sb.append(" * <p>Generated by AsyncAPI Generator &mdash; do not edit.\n");
+        sb.append(" * Add your business logic by overriding or delegating from the generated method.\n");
         sb.append(" */\n");
         sb.append("@Component\n");
         sb.append("public class ").append(className).append(" {\n\n");
-        sb.append("    private static final Logger log = LoggerFactory.getLogger(").append(className).append(".class);\n\n");
+        sb.append("    private static final Logger log = LoggerFactory.getLogger(")
+          .append(className).append(".class);\n\n");
 
+        String constName = NameUtils.toConstantName(topicAddress);
         if (messages.isEmpty()) {
-            // Fallback: raw String consumer
-            sb.append("    @KafkaListener(topics = KafkaTopics.").append(NameUtils.toConstantName(topicAddress))
+            sb.append("    @KafkaListener(topics = KafkaTopics.").append(constName)
               .append(", groupId = \"${spring.kafka.consumer.group-id}\")\n");
-            sb.append("    public void ").append(NameUtils.toLowerCamel(opId)).append("(@Payload String message) {\n");
-            sb.append("        log.info(\"Received message on ").append(topicAddress).append(": {}\", message);\n");
+            sb.append("    public void ").append(NameUtils.toLowerCamel(opId))
+              .append("(@Payload String message) {\n");
+            sb.append("        log.info(\"Received message on ").append(topicAddress)
+              .append(": {}\", message);\n");
             sb.append("        // TODO: implement consumer logic\n");
             sb.append("    }\n");
         } else {
-            // Typed consumer for each message type
             for (MessageInfo msg : messages) {
-                sb.append("    @KafkaListener(topics = KafkaTopics.").append(NameUtils.toConstantName(topicAddress))
+                sb.append("    @KafkaListener(topics = KafkaTopics.").append(constName)
                   .append(", groupId = \"${spring.kafka.consumer.group-id}\")\n");
                 sb.append("    public void ").append(NameUtils.toLowerCamel(opId))
                   .append("(@Payload ").append(msg.className()).append(" message) {\n");
@@ -263,9 +263,9 @@ public class CodeGenerator {
 
     private void generateProducer(String opId, String channelId, String topicAddress,
                                    List<MessageInfo> messages) throws IOException {
-        String pkg = basePackage + ".api";
-        String className = NameUtils.toClassName(channelId) + "Producer";
-        String modelPkg = basePackage + ".model";
+        String pkg        = basePackage + ".api";
+        String className  = NameUtils.toClassName(channelId) + "Producer";
+        String modelPkg   = basePackage + ".model";
         String topicsClass = basePackage + ".KafkaTopics";
 
         StringBuilder sb = new StringBuilder();
@@ -273,51 +273,64 @@ public class CodeGenerator {
         sb.append("import ").append(modelPkg).append(".*;\n");
         sb.append("import ").append(topicsClass).append(";\n");
         sb.append("import org.springframework.kafka.core.KafkaTemplate;\n");
-        sb.append("import org.springframework.kafka.support.SendResult;\n");
         sb.append("import org.springframework.stereotype.Component;\n");
         sb.append("import org.slf4j.Logger;\n");
         sb.append("import org.slf4j.LoggerFactory;\n");
-
         if (useLombok) {
             sb.append("import lombok.RequiredArgsConstructor;\n");
         }
-
         sb.append("\n");
+
         sb.append("/**\n");
-        sb.append(" * Producer for channel '").append(channelId).append("' → topic '").append(topicAddress).append("'\n");
-        sb.append(" * Operation: ").append(opId).append("\n");
-        sb.append(" * Generated by AsyncAPI Generator — do not edit.\n");
+        sb.append(" * Kafka producer for channel {@code ").append(channelId)
+          .append("} (topic: {@code ").append(topicAddress).append("}).\n");
+        sb.append(" * Operation: {@code ").append(opId).append("}\n");
+        sb.append(" * <p>Generated by AsyncAPI Generator &mdash; do not edit.\n");
         sb.append(" */\n");
         sb.append("@Component\n");
         if (useLombok) sb.append("@RequiredArgsConstructor\n");
         sb.append("public class ").append(className).append(" {\n\n");
-        sb.append("    private static final Logger log = LoggerFactory.getLogger(").append(className).append(".class);\n\n");
+        sb.append("    private static final Logger log = LoggerFactory.getLogger(")
+          .append(className).append(".class);\n\n");
 
         String msgType = messages.isEmpty() ? "String" : messages.get(0).className();
 
-        if (!useLombok) {
-            sb.append("    private final KafkaTemplate<String, ").append(msgType).append("> kafkaTemplate;\n\n");
-            sb.append("    public ").append(className).append("(KafkaTemplate<String, ").append(msgType).append("> kafkaTemplate) {\n");
+        if (useLombok) {
+            sb.append("    private final KafkaTemplate<String, ").append(msgType)
+              .append("> kafkaTemplate;\n\n");
+        } else {
+            sb.append("    private final KafkaTemplate<String, ").append(msgType)
+              .append("> kafkaTemplate;\n\n");
+            sb.append("    public ").append(className).append("(KafkaTemplate<String, ")
+              .append(msgType).append("> kafkaTemplate) {\n");
             sb.append("        this.kafkaTemplate = kafkaTemplate;\n");
             sb.append("    }\n\n");
-        } else {
-            sb.append("    private final KafkaTemplate<String, ").append(msgType).append("> kafkaTemplate;\n\n");
         }
 
+        String constName = NameUtils.toConstantName(topicAddress);
+
         sb.append("    /**\n");
-        sb.append("     * Sends a message to topic '").append(topicAddress).append("'.\n");
+        sb.append("     * Sends {@code message} to topic {@code ").append(topicAddress).append("}.\n");
+        sb.append("     *\n");
+        sb.append("     * @param message the payload to send\n");
         sb.append("     */\n");
         sb.append("    public void send(").append(msgType).append(" message) {\n");
-        sb.append("        log.info(\"Sending ").append(msgType).append(" to ").append(topicAddress).append(": {}\", message);\n");
-        sb.append("        kafkaTemplate.send(KafkaTopics.").append(NameUtils.toConstantName(topicAddress)).append(", message);\n");
+        sb.append("        log.info(\"Sending ").append(msgType).append(" to ")
+          .append(topicAddress).append(": {}\", message);\n");
+        sb.append("        kafkaTemplate.send(KafkaTopics.").append(constName).append(", message);\n");
         sb.append("    }\n\n");
 
         sb.append("    /**\n");
-        sb.append("     * Sends a message with an explicit partition key.\n");
+        sb.append("     * Sends {@code message} to topic {@code ").append(topicAddress)
+          .append("} with an explicit partition key.\n");
+        sb.append("     *\n");
+        sb.append("     * @param key     partition key\n");
+        sb.append("     * @param message the payload to send\n");
         sb.append("     */\n");
         sb.append("    public void send(String key, ").append(msgType).append(" message) {\n");
-        sb.append("        log.info(\"Sending ").append(msgType).append(" to ").append(topicAddress).append(" (key={}): {}\", key, message);\n");
-        sb.append("        kafkaTemplate.send(KafkaTopics.").append(NameUtils.toConstantName(topicAddress)).append(", key, message);\n");
+        sb.append("        log.info(\"Sending ").append(msgType).append(" to ")
+          .append(topicAddress).append(" (key={}): {}\", key, message);\n");
+        sb.append("        kafkaTemplate.send(KafkaTopics.").append(constName).append(", key, message);\n");
         sb.append("    }\n");
 
         sb.append("}\n");
@@ -332,12 +345,11 @@ public class CodeGenerator {
         Map<String, Object> channels = getMap(doc, "channels");
         if (channels == null) return;
 
-        String pkg = basePackage;
         StringBuilder sb = new StringBuilder();
-        sb.append("package ").append(pkg).append(";\n\n");
+        sb.append("package ").append(basePackage).append(";\n\n");
         sb.append("/**\n");
-        sb.append(" * Kafka topic constants derived from AsyncAPI channel addresses.\n");
-        sb.append(" * Generated by AsyncAPI Generator — do not edit.\n");
+        sb.append(" * Kafka topic name constants derived from AsyncAPI channel addresses.\n");
+        sb.append(" * <p>Generated by AsyncAPI Generator &mdash; do not edit.\n");
         sb.append(" */\n");
         sb.append("public final class KafkaTopics {\n\n");
         sb.append("    private KafkaTopics() {}\n\n");
@@ -346,35 +358,24 @@ public class CodeGenerator {
             Map<String, Object> channel = RefResolver.asMap(entry.getValue());
             String address = (String) channel.get("address");
             if (address == null) continue;
-            String constName = NameUtils.toConstantName(address);
-            sb.append("    /** Channel: ").append(entry.getKey()).append(" */\n");
-            sb.append("    public static final String ").append(constName)
+            sb.append("    /** Channel: {@code ").append(entry.getKey()).append("} */\n");
+            sb.append("    public static final String ").append(NameUtils.toConstantName(address))
               .append(" = \"").append(address).append("\";\n\n");
         }
 
         sb.append("}\n");
-        writeFile(pkg, "KafkaTopics.java", sb.toString());
+        writeFile(basePackage, "KafkaTopics.java", sb.toString());
     }
 
     // -------------------------------------------------------------------------
-    // Kafka config
+    // Kafka @Configuration bean
     // -------------------------------------------------------------------------
 
     private void generateKafkaConfig() throws IOException {
-        // Collect all message class names from components.messages
-        Map<String, Object> components = getMap(doc, "components");
-        Map<String, Object> messages = components != null ? getMap(components, "messages") : null;
-        List<String> msgClasses = new ArrayList<>();
-        if (messages != null) {
-            for (String key : messages.keySet()) {
-                msgClasses.add(NameUtils.toClassName(key));
-            }
-        }
-
-        String pkg = basePackage + ".config";
+        String pkg      = basePackage + ".config";
         String modelPkg = basePackage + ".model";
-        StringBuilder sb = new StringBuilder();
 
+        StringBuilder sb = new StringBuilder();
         sb.append("package ").append(pkg).append(";\n\n");
         sb.append("import ").append(modelPkg).append(".*;\n");
         sb.append("import org.apache.kafka.clients.consumer.ConsumerConfig;\n");
@@ -385,7 +386,11 @@ public class CodeGenerator {
         sb.append("import org.springframework.context.annotation.Bean;\n");
         sb.append("import org.springframework.context.annotation.Configuration;\n");
         sb.append("import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;\n");
-        sb.append("import org.springframework.kafka.core.*;\n");
+        sb.append("import org.springframework.kafka.core.DefaultKafkaConsumerFactory;\n");
+        sb.append("import org.springframework.kafka.core.DefaultKafkaProducerFactory;\n");
+        sb.append("import org.springframework.kafka.core.KafkaTemplate;\n");
+        sb.append("import org.springframework.kafka.core.ConsumerFactory;\n");
+        sb.append("import org.springframework.kafka.core.ProducerFactory;\n");
         sb.append("import org.springframework.kafka.support.serializer.JsonDeserializer;\n");
         sb.append("import org.springframework.kafka.support.serializer.JsonSerializer;\n");
         sb.append("import java.util.HashMap;\n");
@@ -393,11 +398,16 @@ public class CodeGenerator {
         sb.append("\n");
 
         sb.append("/**\n");
-        sb.append(" * Kafka configuration generated from AsyncAPI spec.\n");
-        sb.append(" * Configures producers and consumers with JSON serialization.\n");
-        sb.append(" * Generated by AsyncAPI Generator — do not edit.\n");
+        sb.append(" * Kafka producer/consumer factory configuration.\n");
+        sb.append(" * Uses JSON serialization for message payloads.\n");
+        sb.append(" * <p>Generated by AsyncAPI Generator &mdash; do not edit.\n");
+        sb.append(" * Override individual {@code @Bean} methods in your own {@code @Configuration}\n");
+        sb.append(" * class if you need to customise serialization or connection settings.\n");
         sb.append(" */\n");
         sb.append("@Configuration\n");
+        // Suppress deprecation: JsonSerializer/JsonDeserializer are deprecated in Spring Kafka 3.3+\n");
+        // Users on Spring Boot 3.3+ should set generateKafkaConfig=false and rely on auto-config.\n");
+        sb.append("@SuppressWarnings({\"deprecation\", \"removal\"})\n");
         sb.append("public class AsyncApiKafkaConfig {\n\n");
 
         sb.append("    @Value(\"${spring.kafka.bootstrap-servers}\")\n");
@@ -405,8 +415,8 @@ public class CodeGenerator {
         sb.append("    @Value(\"${spring.kafka.consumer.group-id}\")\n");
         sb.append("    private String groupId;\n\n");
 
-        // Generic producer factory
         sb.append("    // ---- Producer ----\n\n");
+        sb.append("    /** Creates a {@link ProducerFactory} that serialises values to JSON. */\n");
         sb.append("    @Bean\n");
         sb.append("    public ProducerFactory<String, Object> producerFactory() {\n");
         sb.append("        Map<String, Object> config = new HashMap<>();\n");
@@ -417,13 +427,14 @@ public class CodeGenerator {
         sb.append("        return new DefaultKafkaProducerFactory<>(config);\n");
         sb.append("    }\n\n");
 
+        sb.append("    /** Creates a {@link KafkaTemplate} backed by {@link #producerFactory()}. */\n");
         sb.append("    @Bean\n");
         sb.append("    public KafkaTemplate<String, Object> kafkaTemplate() {\n");
         sb.append("        return new KafkaTemplate<>(producerFactory());\n");
         sb.append("    }\n\n");
 
-        // Consumer factory
         sb.append("    // ---- Consumer ----\n\n");
+        sb.append("    /** Creates a {@link ConsumerFactory} that deserialises values from JSON. */\n");
         sb.append("    @Bean\n");
         sb.append("    public ConsumerFactory<String, Object> consumerFactory() {\n");
         sb.append("        JsonDeserializer<Object> deserializer = new JsonDeserializer<>();\n");
@@ -436,6 +447,7 @@ public class CodeGenerator {
         sb.append("        return new DefaultKafkaConsumerFactory<>(config, new StringDeserializer(), deserializer);\n");
         sb.append("    }\n\n");
 
+        sb.append("    /** Creates the listener container factory used by {@code @KafkaListener} methods. */\n");
         sb.append("    @Bean\n");
         sb.append("    public ConcurrentKafkaListenerContainerFactory<String, Object> kafkaListenerContainerFactory() {\n");
         sb.append("        ConcurrentKafkaListenerContainerFactory<String, Object> factory =\n");
@@ -452,25 +464,44 @@ public class CodeGenerator {
     // Helpers
     // -------------------------------------------------------------------------
 
+    /**
+     * Writes {@code content} to {@code <outputDir>/<pkg path>/<filename>}.
+     *
+     * <p>Validates that the resolved path stays inside {@code outputDir} to
+     * prevent path-traversal if the AsyncAPI spec contains a malicious basePackage
+     * or channel name (CWE-22).
+     */
     private void writeFile(String pkg, String filename, String content) throws IOException {
         String pkgPath = pkg.replace('.', File.separatorChar);
-        File dir = new File(outputDir, pkgPath);
-        dir.mkdirs();
+        File dir  = new File(outputDir, pkgPath);
         File file = new File(dir, filename);
+
+        // Security: reject any path that escapes the output directory
+        String canonical       = file.getCanonicalPath();
+        String canonicalOutput = outputDir.getCanonicalPath();
+        if (!canonical.startsWith(canonicalOutput + File.separator)
+                && !canonical.equals(canonicalOutput)) {
+            throw new SecurityException(
+                "Path traversal detected: resolved path '" + canonical
+                + "' is outside output directory '" + canonicalOutput + "'");
+        }
+
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IOException("Cannot create directory: " + dir);
+        }
         Files.writeString(file.toPath(), content, StandardCharsets.UTF_8);
         fileCount++;
+    }
+
+    /** Escapes characters that would break Javadoc HTML. */
+    private static String escapeJavadoc(String text) {
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> getMap(Map<String, Object> parent, String key) {
         Object val = parent.get(key);
-        if (val == null) return null;
+        if (!(val instanceof Map)) return null;
         return (Map<String, Object>) val;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> getMap(Map<String, Object> parent, Object val) {
-        if (val instanceof Map) return (Map<String, Object>) val;
-        return null;
     }
 }

@@ -31,7 +31,8 @@ dependencies {
 asyncApi {
 	inputFile = file('src/main/resources/asyncapi.yaml')
 	basePackage = 'com.example.demo'
-	generateKafkaConfig = true
+	// Spring Boot 4.x configures Kafka automatically via application.yaml — no bean class needed
+	generateKafkaConfig = false
 	useLombok = true
 }
 

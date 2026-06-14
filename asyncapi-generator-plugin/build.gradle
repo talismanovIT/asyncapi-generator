@@ -4,12 +4,14 @@ plugins {
 }
 
 group   = 'io.github.talismanovit'
-version = '1.0.0-beta'
+version = '1.0.0'
 
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(17)
     }
+    withJavadocJar()
+    withSourcesJar()
 }
 
 repositories {
@@ -17,7 +19,7 @@ repositories {
 }
 
 dependencies {
-    // YAML parsing — zero npm/pip required, pure JVM
+    // YAML/JSON parsing — zero npm/pip required, pure JVM
     implementation 'com.fasterxml.jackson.dataformat:jackson-dataformat-yaml:2.17.0'
     implementation 'com.fasterxml.jackson.core:jackson-databind:2.17.0'
 }
@@ -32,7 +34,15 @@ gradlePlugin {
             implementationClass = 'io.asyncapi.generator.AsyncApiGeneratorPlugin'
             displayName         = 'AsyncAPI Generator'
             description         = 'Generates Spring Kafka @KafkaListener consumers and KafkaTemplate producers from AsyncAPI 3.x specifications. Pure JVM — no npm or pip required.'
-            tags.set(['asyncapi', 'kafka', 'spring', 'codegen'])
+            tags.set(['asyncapi', 'kafka', 'spring', 'codegen', 'generator'])
         }
+    }
+}
+
+// Suppress Javadoc warnings for Gradle's own API types (no source available)
+javadoc {
+    options {
+        addStringOption('Xdoclint:none', '-quiet')
+        encoding = 'UTF-8'
     }
 }
